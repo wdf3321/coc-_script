@@ -190,15 +190,49 @@ def is_find_now_modal_visible(img: Optional["Image.Image"]) -> bool:
 
 
 def is_return_home_visible(img: Optional["Image.Image"]) -> bool:
-    """檢查結算畫面正下方綠色『回營』按鈕 (左右兩點) 與下方黑邊 (y=1150) 是否出現"""
+    """檢查結算畫面正下方綠色『回營』按鈕 (避開中央白字，檢查左右綠翼與上緣) 與下方黑邊 (y=1150) 是否出現"""
     if img is None:
         return False
-    r1, g1, b1 = _px(img, 1230, 1026)
-    r2, g2, b2 = _px(img, 1410, 1026)
+    green_pts = ((1215, 1026), (1235, 1026), (1405, 1026), (1425, 1026), (1320, 990))
+    is_green = all(
+        g > 175 and r > 90 and b < 100 and g > b + 80
+        for r, g, b in (_px(img, x, y) for x, y in green_pts)
+    )
+    if not is_green:
+        return False
     br, bg, bb = _px(img, 1320, 1150)
-    is_green = (g1 > 175 and r1 > 90 and b1 < 100 and g1 > b1 + 80) and \
-               (g2 > 175 and r2 > 90 and b2 < 100 and g2 > b2 + 80)
-    return is_green and (br < 25 and bg < 25 and bb < 25)
+    return br < 25 and bg < 25 and bb < 25
+
+
+def is_star_bonus_ok_visible(img: Optional["Image.Image"]) -> bool:
+    """檢查每日星數獎勵彈窗正下方綠色『確認 (OK)』按鈕是否實際出現 (避免在載入雲層或主畫面誤點)"""
+    if img is None:
+        return False
+    return all(
+        g > 175 and r > 90 and b < 100 and g > b + 80
+        for r, g, b in (_px(img, x, 968) for x in (1260, 1320, 1380))
+    )
+
+
+def find_modal_close_x(img: Optional["Image.Image"]) -> Optional[Tuple[float, float]]:
+    """
+    偵測首頁意外跳出的彈窗 (如聖水車、建築資訊等) 右上角紅色 X 關閉鈕，
+    回傳比例座標；若無則回傳 None。
+    """
+    if img is None:
+        return None
+    xs_hit, ys_hit = [], []
+    for by in range(70, 270, 12):
+        for bx in range(1850, 2320, 12):
+            r, g, b = _px(img, bx, by)
+            if r > 205 and g < 60 and b < 60:
+                xs_hit.append(bx)
+                ys_hit.append(by)
+    if len(xs_hit) >= 4:
+        cx = sum(xs_hit) / len(xs_hit)
+        cy = sum(ys_hit) / len(ys_hit)
+        return (cx / BASE_W, cy / BASE_H)
+    return None
 
 
 def _is_portrait_colored(img: "Image.Image", cx: int) -> bool:
@@ -224,7 +258,7 @@ def _is_hero_badge_alive(img: "Image.Image") -> bool:
 
 
 def is_hero_deployed_alive(img: Optional["Image.Image"]) -> bool:
-    """檢查英雄是否已下場且存活 (卡牌上移，y=970 出現亮綠色血條)"""
+    """檢查英雄是否已下場且存活 (卡牌上移，y=982 出現黑色分隔線且 y=970 出現亮綠色血條或 y=950 技能條)"""
     if img is None or not _is_hero_badge_alive(img):
         return False
     rh, gh, bh = _px(img, 410, 970)
@@ -233,13 +267,13 @@ def is_hero_deployed_alive(img: Optional["Image.Image"]) -> bool:
     has_hp = gh > 170 and gh > rh + 40 and bh < 60
     has_ability_bar = ba > 180 and (ra > 150 or ga > 130)
     has_black_divider = rb < 20 and gb < 20 and bb < 20
-    return has_hp or (has_ability_bar and has_black_divider)
+    return has_black_divider and (has_hp or has_ability_bar)
 
 
 def is_hero_undeployed(img: Optional["Image.Image"]) -> bool:
     """
     檢查英雄是否尚在牌組未下場：
-    未下場時卡牌位於低位，右下角 (485, 1170) 有亮綠色換兵鈕，且卡牌下緣 (457, 1190) 為黑色陰影。
+    未下場時卡牌位於低位，右下角 (485, 1170) 有亮綠色換兵鈕，或卡牌下緣 (457, 1188..1192) 為黑色陰影/亮藍邊框。
     """
     if img is None or not _is_hero_badge_alive(img) or is_hero_deployed_alive(img):
         return False
@@ -247,7 +281,11 @@ def is_hero_undeployed(img: Optional["Image.Image"]) -> bool:
     br, bg, bb = _px(img, HERO_BASE_X, 1190)
     has_swap = sg > 165 and sg > sb + 60 and sb < 120
     has_black_shadow = br < 25 and bg < 25 and bb < 25
-    return has_swap or has_black_shadow
+    is_blue_bottom = any(
+        b > 200 and g > 125 and b > r + 80
+        for r, g, b in (_px(img, HERO_BASE_X, y) for y in (1188, 1190, 1192))
+    )
+    return has_swap or has_black_shadow or is_blue_bottom
 
 
 def is_witch_alive(img: Optional["Image.Image"], idx: int) -> bool:
@@ -597,7 +635,7 @@ def trigger_abilities_smart(
 
 def run_battle_loop(
     rounds: int,
-    max_battle_sec: int = 135,
+    max_battle_sec: int = 260,
     serial: Optional[str] = None,
 ):
     print("===================================================================")
@@ -629,21 +667,48 @@ def run_battle_loop(
     for r in range(1, rounds + 1):
         print(f"\n==================== [第 {r} / {rounds} 場對戰] ====================")
 
-        # Step 1: 點擊左下角「戰鬥」，具備視覺確認與自動重試
+        # Step 1: 確認已在村莊主畫面後再點擊左下角「戰鬥」，具備視覺確認與自動重試
+        if HAS_PIL:
+            t_ready = time.time()
+            while time.time() - t_ready < 60.0:
+                img = capture_screen_pil(serial)
+                if is_home_screen_visible(img) or is_find_now_modal_visible(img):
+                    break
+                if is_return_home_visible(img):
+                    fast_tap(COORDS_RATIO["return_home_btn"], screen_wh, serial=serial, label="回營 (Return Home)")
+                    time.sleep(1.5)
+                    continue
+                if is_star_bonus_ok_visible(img):
+                    fast_tap(COORDS_RATIO["star_bonus_ok_btn"], screen_wh, serial=serial, label="關閉獎勵彈窗")
+                    time.sleep(1.0)
+                    continue
+                close_xy = find_modal_close_x(img)
+                if close_xy:
+                    fast_tap(close_xy, screen_wh, serial=serial, label="關閉首頁彈窗 (X)")
+                    time.sleep(0.8)
+                    continue
+                time.sleep(0.5)
+
         print("[Step 1] 點擊左下角『戰鬥』...")
         fast_tap(COORDS_RATIO["attack_btn"], screen_wh, serial=serial, label="戰鬥 (Attack)")
 
+        modal_opened = not HAS_PIL
         if HAS_PIL:
             t_wait = time.time()
             while time.time() - t_wait < 5.0:
                 time.sleep(0.25)
                 img = capture_screen_pil(serial)
                 if is_find_now_modal_visible(img):
+                    modal_opened = True
                     break
                 if is_home_screen_visible(img) and time.time() - t_wait >= 1.1:
                     fast_tap(COORDS_RATIO["attack_btn"], screen_wh, serial=serial, label="重試點擊戰鬥")
         else:
             time.sleep(0.9)
+
+        if not modal_opened:
+            print("  -> [防誤觸] 未偵測到『開始進攻』彈窗，取消本輪點擊以免誤觸首頁。")
+            continue
 
         # Step 2: 點擊「立即尋找！」，若彈窗未關閉自動補點
         print("[Step 2] 點擊『立即尋找！』...")
@@ -652,6 +717,7 @@ def run_battle_loop(
         # Step 3: 智慧等待白雲散開進入第一階段戰場 (一偵測到卡牌出現立刻下兵)
         print("[Step 3] 偵測對手配對與載入地圖中...")
         battle_img = None
+        stage1_entered = not HAS_PIL
         if HAS_PIL:
             time.sleep(1.2)
             t_load = time.time()
@@ -663,11 +729,16 @@ def run_battle_loop(
                     continue
                 if is_stage1_ready(img):
                     battle_img = img
+                    stage1_entered = True
                     print("  -> [智慧偵測] 戰場載入完成！立刻執行第一階段下兵！")
                     break
                 time.sleep(0.2)
         else:
             time.sleep(6.5)
+
+        if not stage1_entered:
+            print("  -> [防誤觸] 未進入戰場畫面，取消下兵以免誤觸首頁。")
+            continue
 
         # 先偵測地圖紅線，再依紅線位置計算下兵點
         stage_pts, retry_pts = (COORDS_RATIO["deploy_points"], COORDS_RATIO["deploy_points"])
@@ -689,17 +760,28 @@ def run_battle_loop(
         start_ts = time.time()
         stage = 1
         stage1_all_deployed_seen = False
+        stage2_all_deployed_seen = False
+        battle_ended_cleanly = False
         last_ability_ts = time.time()
         retry_count = 0
+        MAX_DEPLOY_RETRIES = 4
 
         print("[Step 4] 高頻監控戰鬥進度中 (自動補放漏兵、偵測二階段、智慧開技能、秒回營)...")
         while time.time() - start_ts < max_battle_sec:
             time.sleep(0.35)
             img = capture_screen_pil(serial)
 
-            # A. 檢查是否已出現「回營」結算畫面
+            # A. 檢查是否已出現「回營」結算畫面，或已回到村莊主畫面 / 獎勵彈窗
             if is_return_home_visible(img):
-                print("  -> [智慧偵測] 戰鬥結束！偵測到『回營』按鈕！")
+                time.sleep(0.25)
+                confirm_img = capture_screen_pil(serial)
+                if is_return_home_visible(confirm_img):
+                    print("  -> [智慧偵測] 戰鬥結束！偵測到『回營』按鈕！")
+                    battle_ended_cleanly = True
+                    break
+            if is_home_screen_visible(img) or is_star_bonus_ok_visible(img) or find_modal_close_x(img) is not None:
+                print("  -> [智慧偵測] 偵測到已返回村莊或結算彈窗，結束本場戰鬥監控！")
+                battle_ended_cleanly = True
                 break
 
             # B. 檢查是否進入第二階段：
@@ -712,56 +794,89 @@ def run_battle_loop(
                 and (is_hero_undeployed(img) or len(get_undeployed_witches(img, 8)) >= 1)
             )
             if stage == 1 and (is_stage2_ready(img) or stage2_by_reappear):
-                print("  -> [智慧偵測] 第一階段 100% 三星！已進入第二階段，等待地圖載入並偵測紅線...")
-                stage = 2
-                retry_count = 0
+                # 連續兩幀確認且未出現結算/首頁畫面，避免在結算畫面誤判進入二階段
+                time.sleep(0.25)
+                confirm_s2 = capture_screen_pil(serial)
+                if (
+                    confirm_s2 is not None
+                    and not is_return_home_visible(confirm_s2)
+                    and not is_home_screen_visible(confirm_s2)
+                    and not is_star_bonus_ok_visible(confirm_s2)
+                    and find_modal_close_x(confirm_s2) is None
+                    and (
+                        is_stage2_ready(confirm_s2)
+                        or (
+                            stage1_all_deployed_seen
+                            and (is_hero_undeployed(confirm_s2) or len(get_undeployed_witches(confirm_s2, 8)) >= 1)
+                        )
+                    )
+                ):
+                    print("  -> [智慧偵測] 第一階段 100% 三星！已進入第二階段，等待地圖載入並偵測紅線...")
+                    stage = 2
+                    retry_count = 0
 
-                # 稍等過場動畫並偵測第二階段紅線 (支援洞穴暗色地面；若偵測失敗則退回多點備用座標)
-                time.sleep(0.6)
-                stage2_img = capture_screen_pil(serial) or img
-                stage_pts, retry_pts = wait_and_detect_deploy_points(
-                    serial,
-                    stage2_img,
-                    timeout=2.5,
-                    stage2_cave=True,
-                    fallback_pts=COORDS_RATIO["stage2_deploy_points"],
-                )
-                if retry_pts == stage_pts:
-                    retry_pts = COORDS_RATIO["stage2_deploy_points"]
+                    # 稍等過場動畫並偵測第二階段紅線 (支援洞穴暗色地面；若偵測失敗則退回多點備用座標)
+                    time.sleep(0.6)
+                    stage2_img = capture_screen_pil(serial) or confirm_s2
+                    stage_pts, retry_pts = wait_and_detect_deploy_points(
+                        serial,
+                        stage2_img,
+                        timeout=2.5,
+                        stage2_cave=True,
+                        fallback_pts=COORDS_RATIO["stage2_deploy_points"],
+                    )
+                    if retry_pts == stage_pts:
+                        retry_pts = COORDS_RATIO["stage2_deploy_points"]
 
-                # 重新取得最新畫面，確保一階段存活且回到牌組的女巫與第 7、8 格增援全數下場
-                latest_img = capture_screen_pil(serial) or stage2_img
-                stage2_undep_witches = get_undeployed_witches(latest_img, 8)
-                if not stage2_undep_witches:
-                    stage2_undep_witches = [6, 7]
-                deploy_hero_stage2 = is_hero_undeployed(latest_img)
+                    # 重新取得最新畫面，確保一階段存活且回到牌組的女巫與第 7、8 格增援全數下場
+                    latest_img = capture_screen_pil(serial) or stage2_img
+                    if is_return_home_visible(latest_img) or is_home_screen_visible(latest_img):
+                        battle_ended_cleanly = True
+                        break
+                    stage2_undep_witches = get_undeployed_witches(latest_img, 8)
+                    if not stage2_undep_witches:
+                        stage2_undep_witches = [6, 7]
+                    deploy_hero_stage2 = is_hero_undeployed(latest_img) or (
+                        _is_portrait_colored(latest_img, HERO_BASE_X)
+                        and not is_hero_deployed_alive(latest_img)
+                    )
 
-                deploy_troops_batch(
-                    screen_wh,
-                    serial,
-                    deploy_hero=deploy_hero_stage2,
-                    witch_indices=stage2_undep_witches,
-                    point_offset=0,
-                    deploy_pts=stage_pts,
-                )
-                last_deploy_ts = time.time()
-                last_ability_ts = time.time()
-                continue
+                    deploy_troops_batch(
+                        screen_wh,
+                        serial,
+                        deploy_hero=deploy_hero_stage2,
+                        witch_indices=stage2_undep_witches,
+                        point_offset=0,
+                        deploy_pts=stage_pts,
+                    )
+                    last_deploy_ts = time.time()
+                    last_ability_ts = time.time()
+                    continue
 
             # C. 逐格檢查是否有「沒放下去」的英雄或女巫，若有換位置補放！
-            #    下兵後至少等 1.2 秒讓卡牌動畫上移完成，避免誤把已下場卡牌當成未下場而提前點開技能。
-            if img is not None and time.time() - last_deploy_ts >= 1.2:
+            #    下兵後至少等 1.2 秒讓卡牌動畫上移完成；且同一階段一旦確認全部下場或達補兵上限即停止補放，
+            #    避免戰鬥結束後誤把結算/首頁背景當成未下場單位持續補兵。
+            stage_all_deployed = stage1_all_deployed_seen if stage == 1 else stage2_all_deployed_seen
+            if (
+                img is not None
+                and not stage_all_deployed
+                and retry_count < MAX_DEPLOY_RETRIES
+                and time.time() - last_deploy_ts >= 1.2
+            ):
                 max_slots = 6 if stage == 1 else 8
                 hero_undep = is_hero_undeployed(img)
                 witches_undep = get_undeployed_witches(img, max_slots)
-                if stage == 1 and not hero_undep and not witches_undep:
-                    stage1_all_deployed_seen = True
-                if hero_undep or witches_undep:
+                if not hero_undep and not witches_undep:
+                    if stage == 1:
+                        stage1_all_deployed_seen = True
+                    else:
+                        stage2_all_deployed_seen = True
+                elif hero_undep or witches_undep:
                     retry_count += 1
                     print(
                         f"  -> [自動補兵] 偵測到尚未下場單位 "
                         f"({'英雄 ' if hero_undep else ''}"
-                        f"{'女巫' + str([i + 1 for i in witches_undep]) if witches_undep else ''})，換位置補放！"
+                        f"{'女巫' + str([i + 1 for i in witches_undep]) if witches_undep else ''})，換位置補放！({retry_count}/{MAX_DEPLOY_RETRIES})"
                     )
                     if retry_count % 3 == 1:
                         active_pts = retry_pts
@@ -801,24 +916,41 @@ def run_battle_loop(
                 last_ability_ts = time.time()
 
         # Step 5: 點擊「回營」回到村莊，並用視覺偵測回村完成 (若有星數獎勵視窗一併關閉)
-        print("[Step 5] 點擊『回營 (Return Home)』返回夜世界村莊...")
-        fast_tap(COORDS_RATIO["return_home_btn"], screen_wh, serial=serial, label="回營 (Return Home)")
-
         if HAS_PIL:
-            time.sleep(1.5)
+            if not battle_ended_cleanly:
+                print("[Step 5] 戰鬥監控逾時，持續等待『回營』或回到村莊畫面...")
+                t_wait_end = time.time()
+                while time.time() - t_wait_end < 120.0:
+                    img = capture_screen_pil(serial)
+                    if is_home_screen_visible(img) or is_return_home_visible(img):
+                        break
+                    time.sleep(0.5)
+
+            img_after = capture_screen_pil(serial)
+            if is_return_home_visible(img_after):
+                print("[Step 5] 點擊『回營 (Return Home)』返回夜世界村莊...")
+                fast_tap(COORDS_RATIO["return_home_btn"], screen_wh, serial=serial, label="回營 (Return Home)")
+                time.sleep(1.5)
+
             t_home = time.time()
-            bonus_clicked = False
-            while time.time() - t_home < 6.0:
+            while time.time() - t_home < 15.0:
                 img = capture_screen_pil(serial)
                 if is_home_screen_visible(img):
                     break
                 if is_return_home_visible(img):
                     fast_tap(COORDS_RATIO["return_home_btn"], screen_wh, serial=serial)
-                elif not bonus_clicked and time.time() - t_home >= 2.3:
-                    fast_tap(COORDS_RATIO["star_bonus_ok_btn"], screen_wh, serial=serial, label="關閉獎勵彈窗(若有)")
-                    bonus_clicked = True
+                elif is_star_bonus_ok_visible(img):
+                    fast_tap(COORDS_RATIO["star_bonus_ok_btn"], screen_wh, serial=serial, label="關閉獎勵彈窗")
+                    time.sleep(0.8)
+                else:
+                    close_xy = find_modal_close_x(img)
+                    if close_xy:
+                        fast_tap(close_xy, screen_wh, serial=serial, label="關閉首頁彈窗 (X)")
+                        time.sleep(0.8)
                 time.sleep(0.25)
         else:
+            print("[Step 5] 點擊『回營 (Return Home)』返回夜世界村莊...")
+            fast_tap(COORDS_RATIO["return_home_btn"], screen_wh, serial=serial, label="回營 (Return Home)")
             time.sleep(3.8)
             fast_tap(COORDS_RATIO["star_bonus_ok_btn"], screen_wh, serial=serial)
             time.sleep(1.2)
@@ -832,7 +964,7 @@ def main():
     parser = argparse.ArgumentParser(description="CoC 夜世界暗夜女巫自動打星腳本 (極速精準優化版)")
     parser.add_argument("-n", "--rounds", type=int, default=15, help="要連續執行的對戰場數 (預設: 15)")
     parser.add_argument("-s", "--serial", type=str, default=None, help="指定 ADB 裝置序號")
-    parser.add_argument("--max-sec", type=int, default=135, help="單場最長等待秒數 (預設: 135 秒)")
+    parser.add_argument("--max-sec", type=int, default=260, help="單場最長等待秒數 (預設: 260 秒)")
     args = parser.parse_args()
 
     try:
