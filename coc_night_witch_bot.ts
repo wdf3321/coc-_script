@@ -78,8 +78,8 @@ const COORDS_RATIO = {
   // 5. 結算畫面正下方綠色「回營」(Return Home) 按鈕 (綠框 x=1182..1458, y=974..1079)
   returnHomeBtn: [1320 / BASE_W, 1026 / BASE_H] as Point,
 
-  // 6. 每日星數獎勵彈窗「確認 (OK)」按鈕
-  starBonusOkBtn: [1320 / BASE_W, 968 / BASE_H] as Point,
+  // 6. 每日勝利之星獎勵彈窗「確定」按鈕 (實測綠框 x=1166..1478, y=888..1004)
+  starBonusOkBtn: [1320 / BASE_W, 946 / BASE_H] as Point,
 } as const;
 
 // 掃描範圍 (基準座標)：地圖左半部，避開上方玩家名稱與下方「已強化」橫幅 / 兵種列
@@ -217,9 +217,17 @@ function isReturnHomeVisible(img: RawImage | null): boolean {
 }
 
 function isStarBonusOkVisible(img: RawImage | null): boolean {
-  if (!img) return false;
-  return [1260, 1320, 1380].every((x) => {
-    const [r, g, b] = px(img, x, 968);
+  // 檢查「勝利之星獎勵！」彈窗綠色「確定」按鈕 (避開中央白字/黑邊，檢查左右綠翼與下緣)
+  if (!img || isHomeScreenVisible(img) || isReturnHomeVisible(img)) return false;
+  const greenPts: readonly Point[] = [
+    [1200, 945],
+    [1230, 945],
+    [1410, 945],
+    [1440, 945],
+    [1320, 985],
+  ];
+  return greenPts.every(([x, y]) => {
+    const [r, g, b] = px(img, x, y);
     return g > 175 && r > 90 && b < 100 && g > b + 80;
   });
 }

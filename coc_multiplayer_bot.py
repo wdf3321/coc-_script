@@ -89,8 +89,8 @@ COORDS_RATIO = {
     # 4. 結算畫面正下方綠色「回營」按鈕 (預設中心)
     "return_home_btn": (1320 / BASE_W, 1026 / BASE_H),
 
-    # 5. 每日星數獎勵彈窗「確認 (OK)」按鈕
-    "star_bonus_ok_btn": (1320 / BASE_W, 968 / BASE_H),
+    # 5. 每日勝利之星獎勵彈窗「確定」按鈕 (實測綠框 x=1166..1478, y=888..1004)
+    "star_bonus_ok_btn": (1320 / BASE_W, 946 / BASE_H),
 }
 
 
@@ -248,16 +248,14 @@ def is_return_home_visible(img: Optional["Image.Image"]) -> bool:
 
 
 def is_star_bonus_ok_visible(img: Optional["Image.Image"]) -> bool:
-    """檢查每日星數獎勵彈窗正下方綠色『確認 (OK)』按鈕是否出現"""
-    if img is None or is_battle_screen_visible(img):
+    """檢查每日勝利之星獎勵彈窗綠色『確定』按鈕 (避開中央文字，檢查左右綠翼與下緣)"""
+    if img is None or is_battle_screen_visible(img) or is_home_screen_visible(img) or is_return_home_visible(img):
         return False
-    for by in (968, 940, 995):
-        if all(
-            g > 175 and r > 90 and b < 100 and g > b + 80
-            for r, g, b in (_px(img, x, by) for x in (1260, 1320, 1380))
-        ):
-            return True
-    return False
+    green_pts = ((1200, 945), (1230, 945), (1410, 945), (1440, 945), (1320, 985))
+    return all(
+        g > 175 and r > 90 and b < 100 and g > b + 80
+        for r, g, b in (_px(img, x, y) for x, y in green_pts)
+    )
 
 
 def _score_elixir_or_gold_region(img: "Image.Image", x0: int, y0: int, x1: int, y1: int) -> Tuple[int, int]:

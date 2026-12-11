@@ -82,8 +82,8 @@ COORDS_RATIO = {
     # 5. 結算畫面正下方綠色「回營」(Return Home) 按鈕 (綠框 x=1182..1458, y=974..1079)
     "return_home_btn": (1320 / BASE_W, 1026 / BASE_H),
 
-    # 6. 每日星數獎勵彈窗「確認 (OK)」按鈕 (由舊版比例換算，尚未實測)
-    "star_bonus_ok_btn": (1320 / BASE_W, 968 / BASE_H),
+    # 6. 每日勝利之星獎勵彈窗「確定」按鈕 (實測綠框 x=1166..1478, y=888..1004)
+    "star_bonus_ok_btn": (1320 / BASE_W, 946 / BASE_H),
 }
 
 
@@ -205,12 +205,13 @@ def is_return_home_visible(img: Optional["Image.Image"]) -> bool:
 
 
 def is_star_bonus_ok_visible(img: Optional["Image.Image"]) -> bool:
-    """檢查每日星數獎勵彈窗正下方綠色『確認 (OK)』按鈕是否實際出現 (避免在載入雲層或主畫面誤點)"""
-    if img is None:
+    """檢查每日勝利之星獎勵彈窗綠色『確定』按鈕 (避開中央文字，檢查左右綠翼與下緣)"""
+    if img is None or is_home_screen_visible(img) or is_return_home_visible(img):
         return False
+    green_pts = ((1200, 945), (1230, 945), (1410, 945), (1440, 945), (1320, 985))
     return all(
         g > 175 and r > 90 and b < 100 and g > b + 80
-        for r, g, b in (_px(img, x, 968) for x in (1260, 1320, 1380))
+        for r, g, b in (_px(img, x, y) for x, y in green_pts)
     )
 
 
