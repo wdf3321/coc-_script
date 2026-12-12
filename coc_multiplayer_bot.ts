@@ -6,15 +6,15 @@
  * 特色：
  * - 零外部相依 (Pure Node.js 24+ 原生執行 TypeScript，不需 npm install 或任何影像套件)
  * - 直接零拷貝解析 `adb exec-out screencap` 原始 RGBA Buffer，像素偵測極速
- * - 完整支援一般戰鬥 / 排位戰、選獎勵彈窗自動選聖水/金幣、西北紅線偵測、四王技能與法術節奏
- * - ADB 指令皆具逾時保護，避免無線 ADB 偶發瞬斷卡死
+ * - 完整支援一般戰鬥 / 排位戰、選獎勵彈窗自動選金幣/聖水、西南安全平鋪線 (+東南備用線)、四王技能與法術節奏
+ * - ADB 指令皆具逾時保護，戰鬥後期全卡耗盡自動降頻監控省電降溫
  *
  * 目前對應陣容 (9 格底部牌組，由左至右)：
- *   [0] 飛龍 (Dragon x14)           -> 西北側一字平鋪推進
+ *   [0] 飛龍 (Dragon x14)           -> 西南崖邊外圍一字平鋪推進
  *   [1] 氣球兵 (Balloon x8)         -> 緊跟飛龍後方平鋪探黑雷/拆外圈防禦
  *   [2] 攻城機器 (飛艇 / 攻城戰車)   -> 進攻線正中央直線推向大本營
  *   [3] 野蠻人之王 (King)           -> 左翼清邊坦傷
- *   [4] 弓箭女皇 (Queen, 巨箭)      -> 角落開技射巨箭貫穿防空/吹風機
+ *   [4] 弓箭女皇 (Queen, 巨箭)      -> 角落落地約 1 秒即射巨箭貫穿防空/吹風機
  *   [5] 大守護者 (Warden, 空中)     -> 跟隨飛龍主力中央，約 6.5 秒開無敵+治療書卷
  *   [6] 亡靈王子 (Minion Prince)    -> 主力中右翼空中協同拆防禦
  *   [7] 狂暴法術 (Rage x3)          -> 外環切入、核心爆發與收尾推進依序施放
@@ -538,6 +538,44 @@ async function handleRewardSelectionPopup(
   return false;
 }
 
+function ensureAdbConnected(serial?: string, timeoutMs = 15_000): boolean {
+  try {
+    execFileSync("adb", buildAdbArgs(["wait-for-device"], serial), {
+      timeout: timeoutMs,
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function detectReloadDialogBtn(img: RawImage | null): Point | null {
+  /**
+   * 偵測長時間掛機時可能出現的『與伺服器中斷連線 / 重新載入 / 您還在嗎？』中央單一確認按鈕
+   * (背景壓暗、非主畫面/戰鬥/選單/回營，且中央 x=1080..1560, y=640..850 僅有一顆綠色或亮色按鈕)
+   */
+  if (
+    !img ||
+    isHomeScreenVisible(img) ||
+    isAttackMenuVisible(img) ||
+    isArmyConfirmVisible(img) ||
+    isBattleScreenVisible(img) ||
+    isReturnHomeVisible(img) ||
+    !isScreenDimmedByModal(img)
+  ) {
+    return null;
+  }
+  const btns = findGreenButtonClusters(img);
+  if (btns.length === 1) {
+    const { cx, cy } = btns[0];
+    if (cx >= 1080 && cx <= 1560 && cy >= 640 && cy <= 850) {
+      return [cx / BASE_W, cy / BASE_H];
+    }
+  }
+  return null;
+}
+
 function findModalCloseX(img: RawImage | null): Point | null {
   /** 偵測首頁彈窗右上角紅色 X 關閉鈕 (排除戰鬥、進攻選單與我的軍隊確認視窗) */
   if (!img || isBattleScreenVisible(img) || isAttackMenuVisible(img) || isArmyConfirmVisible(img)) {
@@ -644,6 +682,22 @@ function fastTap(ratioXY: Point, screenWH: ScreenSize, serial?: string, label = 
   runAdb(["shell", cmdStr], serial);
 }
 
+function buildSlotTapCmds(
+  slotIdx: number,
+  points: readonly Point[],
+  screenWH: ScreenSize,
+  delaySec = 0.06,
+): string[] {
+  if (points.length === 0) return [];
+  const cmds: string[] = [makeTapCmd(COORDS_RATIO.cards[slotIdx], screenWH, 5)];
+  for (let i = 0; i < points.length; i++) {
+    const waitSec = i === 0 ? Math.max(0.16, delaySec) : delaySec;
+    cmds.push(`sleep ${waitSec.toFixed(2)}`);
+    cmds.push(makeTapCmd(points[i], screenWH, 6));
+  }
+  return cmds;
+}
+
 function deploySlotPoints(
   slotIdx: number,
   points: readonly Point[],
@@ -652,13 +706,8 @@ function deploySlotPoints(
   delaySec = 0.06,
   label = "",
 ): void {
-  if (points.length === 0) return;
-  const cmds: string[] = [makeTapCmd(COORDS_RATIO.cards[slotIdx], screenWH, 5)];
-  for (let i = 0; i < points.length; i++) {
-    const waitSec = i === 0 ? Math.max(0.16, delaySec) : delaySec;
-    cmds.push(`sleep ${waitSec.toFixed(2)}`);
-    cmds.push(makeTapCmd(points[i], screenWH, 6));
-  }
+  const cmds = buildSlotTapCmds(slotIdx, points, screenWH, delaySec);
+  if (cmds.length === 0) return;
   if (label) {
     console.log(`    -> [下兵] ${label} (${points.length} 點)`);
   }
@@ -672,11 +721,9 @@ function deployOpeningWave(
   img: RawImage | null,
 ): void {
   /**
-   * 依序執行開戰第一波：
-   *   1) 蠻王與女王分別下在進攻線兩端清邊 (女王於角落方便巨箭貫穿陣型)
-   *   2) 飛龍 (x14) 一字平鋪整條西北線
-   *   3) 氣球兵 (x8) 緊跟飛龍平鋪探黑雷並加速拆外圈防禦
-   *   4) 攻城機器、大守護者 (空中光環) 與亡靈王子從主力後方中央跟進
+   * 合併批次快速部署開戰第一波 (僅 2 次 ADB 呼叫，大幅縮短前後進場落差)：
+   *   批次 1) 蠻王左翼清邊 + 女王角落落地約 0.9 秒立即發射巨箭貫穿陣型
+   *   批次 2) 飛龍 (x14) + 氣球 (x8) 一字平鋪 + 攻城機器 / 大守護者 / 亡靈王子緊跟中央
    */
   const n = deployLine.length;
   const leftPt = deployLine[Math.max(0, Math.trunc(n / 5))];
@@ -687,31 +734,55 @@ function deployOpeningWave(
     deployLine[Math.min(n - 1, Math.trunc((i * (n - 1)) / 7))],
   );
 
-  // 1. 雙王清邊
+  // 批次 1：雙王清邊 + 女王角落落地即射巨箭
+  const heroBatch: string[] = [];
+  const heroLabels: string[] = [];
   if (!img || isCardAvailable(img, SLOT_KING)) {
-    deploySlotPoints(SLOT_KING, [leftPt], screenWH, serial, 0.06, "野蠻人之王 (左翼清邊)");
+    heroBatch.push(...buildSlotTapCmds(SLOT_KING, [leftPt], screenWH, 0.06));
+    heroLabels.push("蠻王");
   }
   if (!img || isCardAvailable(img, SLOT_QUEEN)) {
-    deploySlotPoints(SLOT_QUEEN, [cornerPt], screenWH, serial, 0.06, "弓箭女皇 (角落巨箭位)");
+    if (heroBatch.length > 0) heroBatch.push("sleep 0.08");
+    heroBatch.push(...buildSlotTapCmds(SLOT_QUEEN, [cornerPt], screenWH, 0.06));
+    heroBatch.push("sleep 0.90");
+    heroBatch.push(makeTapCmd(COORDS_RATIO.cards[SLOT_QUEEN], screenWH, 5));
+    heroLabels.push("女王+巨箭");
+  }
+  if (heroBatch.length > 0) {
+    console.log(`    -> [極速開戰 #1] ${heroLabels.join(" + ")}`);
+    runAdb(["shell", heroBatch.join("; ")], serial, 15_000);
   }
 
-  // 2. 飛龍與氣球主力一字平鋪
+  // 批次 2：飛龍、氣球平鋪 + 攻城、永王、亡靈王子同步跟進
+  const mainBatch: string[] = [];
+  const mainLabels: string[] = [];
   if (!img || isCardAvailable(img, SLOT_DRAGON)) {
-    deploySlotPoints(SLOT_DRAGON, deployLine, screenWH, serial, 0.06, "飛龍主力平鋪");
+    mainBatch.push(...buildSlotTapCmds(SLOT_DRAGON, deployLine, screenWH, 0.06));
+    mainLabels.push(`飛龍(${deployLine.length})`);
   }
   if (!img || isCardAvailable(img, SLOT_BALLOON)) {
-    deploySlotPoints(SLOT_BALLOON, balloonPts, screenWH, serial, 0.06, "氣球兵跟進探雷");
+    if (mainBatch.length > 0) mainBatch.push("sleep 0.08");
+    mainBatch.push(...buildSlotTapCmds(SLOT_BALLOON, balloonPts, screenWH, 0.06));
+    mainLabels.push(`氣球(${balloonPts.length})`);
   }
-
-  // 3. 攻城機器、大守護者 (空中光環) 與亡靈王子跟進主力後方
   if (!img || isCardAvailable(img, SLOT_SIEGE)) {
-    deploySlotPoints(SLOT_SIEGE, [midPt], screenWH, serial, 0.06, "攻城機器 (中路推本)");
+    if (mainBatch.length > 0) mainBatch.push("sleep 0.08");
+    mainBatch.push(...buildSlotTapCmds(SLOT_SIEGE, [midPt], screenWH, 0.06));
+    mainLabels.push("攻城");
   }
   if (!img || isCardAvailable(img, SLOT_WARDEN)) {
-    deploySlotPoints(SLOT_WARDEN, [midPt], screenWH, serial, 0.06, "大守護者 (空中光環)");
+    if (mainBatch.length > 0) mainBatch.push("sleep 0.08");
+    mainBatch.push(...buildSlotTapCmds(SLOT_WARDEN, [midPt], screenWH, 0.06));
+    mainLabels.push("大守護者");
   }
   if (!img || isCardAvailable(img, SLOT_PRINCE)) {
-    deploySlotPoints(SLOT_PRINCE, [princePt], screenWH, serial, 0.06, "亡靈王子 (空中協同)");
+    if (mainBatch.length > 0) mainBatch.push("sleep 0.08");
+    mainBatch.push(...buildSlotTapCmds(SLOT_PRINCE, [princePt], screenWH, 0.06));
+    mainLabels.push("亡靈王子");
+  }
+  if (mainBatch.length > 0) {
+    console.log(`    -> [極速開戰 #2] ${mainLabels.join(" + ")}`);
+    runAdb(["shell", mainBatch.join("; ")], serial, 25_000);
   }
 }
 
@@ -721,7 +792,7 @@ function sweepRemainingTroops(
   screenWH: ScreenSize,
   serial?: string,
 ): void {
-  /** 補放尚有剩餘數量 (頭像仍為彩色) 的飛龍、氣球、攻城機器或未上場英雄 */
+  /** 合併單次批次補放尚有剩餘數量 (頭像仍為彩色) 的飛龍、氣球、攻城機器或未上場英雄 */
   if (!img || !isBattleScreenVisible(img)) return;
   const midPt = deployLine[Math.trunc(deployLine.length / 2)];
   const leftPt = deployLine[Math.max(0, Math.trunc(deployLine.length / 5))];
@@ -730,14 +801,22 @@ function sweepRemainingTroops(
   const evenPts = deployLine.filter((_, i) => i % 2 === 0);
   const oddPts = deployLine.filter((_, i) => i % 2 === 1);
 
+  const batch: string[] = [];
+  const labels: string[] = [];
+  const appendBatch = (slotIdx: number, pts: readonly Point[], label: string): void => {
+    if (batch.length > 0) batch.push("sleep 0.08");
+    batch.push(...buildSlotTapCmds(slotIdx, pts, screenWH, 0.06));
+    labels.push(label);
+  };
+
   if (isCardAvailable(img, SLOT_DRAGON)) {
-    deploySlotPoints(SLOT_DRAGON, evenPts, screenWH, serial, 0.06, "補放剩餘飛龍");
+    appendBatch(SLOT_DRAGON, evenPts, "飛龍");
   }
   if (isCardAvailable(img, SLOT_BALLOON)) {
-    deploySlotPoints(SLOT_BALLOON, oddPts, screenWH, serial, 0.06, "補放剩餘氣球");
+    appendBatch(SLOT_BALLOON, oddPts, "氣球");
   }
   if (isCardAvailable(img, SLOT_SIEGE)) {
-    deploySlotPoints(SLOT_SIEGE, [midPt], screenWH, serial, 0.06, "補放攻城機器");
+    appendBatch(SLOT_SIEGE, [midPt], "攻城");
   }
   const heroPts: Readonly<Record<number, Point>> = {
     [SLOT_KING]: leftPt,
@@ -747,8 +826,13 @@ function sweepRemainingTroops(
   };
   for (const slotIdx of HERO_SLOTS) {
     if (isHeroUndeployed(img, slotIdx)) {
-      deploySlotPoints(slotIdx, [heroPts[slotIdx] ?? midPt], screenWH, serial, 0.06, `補放 ${HERO_NAMES[slotIdx]}`);
+      appendBatch(slotIdx, [heroPts[slotIdx] ?? midPt], HERO_NAMES[slotIdx] ?? `英雄${slotIdx}`);
     }
+  }
+
+  if (batch.length > 0) {
+    console.log(`    -> [批次補兵] ${labels.join(" + ")}`);
+    runAdb(["shell", batch.join("; ")], serial, 20_000);
   }
 }
 
@@ -757,6 +841,15 @@ function hasAnyMainTroopDeployed(img: RawImage | null): boolean {
   if (!img) return true;
   if (!isCardAvailable(img, SLOT_DRAGON) || !isCardAvailable(img, SLOT_BALLOON)) return true;
   return HERO_SLOTS.some((slotIdx) => isHeroAliveAbilityReady(img, slotIdx));
+}
+
+function areAllCardsExhausted(img: RawImage | null): boolean {
+  /** 檢查仍在戰鬥畫面且全部兵種、法術與英雄技能皆已耗盡 (全變灰)，用於戰鬥後期降頻截圖省電 */
+  if (!img || !isBattleScreenVisible(img)) return false;
+  for (let i = 0; i < CARD_XS.length; i++) {
+    if (isCardAvailable(img, i)) return false;
+  }
+  return true;
 }
 
 function triggerHeroAbilities(
@@ -818,13 +911,35 @@ async function runMultiplayerLoop(
   console.log(`  -> 預計執行場數   : ${rounds} 場 (按 Ctrl+C 可隨時停止)`);
   console.log("===================================================================");
 
-  for (let r = 1; r <= rounds; r++) {
-    console.log(`\n==================== [第 ${r} / ${rounds} 場多人對戰] ====================`);
+  const sessionStartTs = nowSec();
+  let completedRounds = 0;
+  let consecutiveFails = 0;
+  const maxConsecutiveFails = 5;
 
-    // Step 1: 確認在家鄉主畫面、進攻選單或我的軍隊確認視窗，關閉任何擋路彈窗
+  while (completedRounds < rounds) {
+    if (consecutiveFails >= maxConsecutiveFails) {
+      console.log(`\n[!] 連續 ${maxConsecutiveFails} 次無法正常進入對戰，為避免異常卡住，腳本安全停止。`);
+      break;
+    }
+    const roundStartTs = nowSec();
+    console.log(`\n==================== [第 ${completedRounds + 1} / ${rounds} 場多人對戰] ====================`);
+
+    // Step 1: 確認在家鄉主畫面、進攻選單或我的軍隊確認視窗，關閉任何擋路彈窗 (含斷線重連與 ADB 瞬斷自癒)
     const tReady = nowSec();
+    let nullFrames = 0;
     while (nowSec() - tReady < 60) {
       const img = captureScreenRaw(serial);
+      if (!img) {
+        nullFrames += 1;
+        if (nullFrames >= 5) {
+          console.log("  -> [ADB 自癒] 連續截圖失敗，等待 ADB 裝置重新連線...");
+          ensureAdbConnected(serial, 15_000);
+          nullFrames = 0;
+        }
+        await delay(500);
+        continue;
+      }
+      nullFrames = 0;
       if (
         isHomeScreenVisible(img) ||
         isAttackMenuVisible(img) ||
@@ -845,6 +960,12 @@ async function runMultiplayerLoop(
       if (isStarBonusOkVisible(img)) {
         fastTap(COORDS_RATIO.starBonusOkBtn, screenWH, serial, "關閉星數獎勵彈窗");
         await delay(1000);
+        continue;
+      }
+      const reloadXY = detectReloadDialogBtn(img);
+      if (reloadXY) {
+        fastTap(reloadXY, screenWH, serial, "重新載入 / 斷線重連");
+        await delay(3000);
         continue;
       }
       const closeXY = findModalCloseX(img);
@@ -878,7 +999,8 @@ async function runMultiplayerLoop(
         }
 
         if (!menuOpened) {
-          console.log("  -> [防誤觸] 未偵測到『進攻選單』，取消本輪以免誤觸首頁。");
+          consecutiveFails += 1;
+          console.log(`  -> [防誤觸] 未偵測到『進攻選單』，略過本次重試 (連續失敗 ${consecutiveFails}/${maxConsecutiveFails})。`);
           continue;
         }
       }
@@ -905,7 +1027,8 @@ async function runMultiplayerLoop(
       // Step 2.5: 在「我的軍隊」確認視窗點擊右下角綠色「攻擊！」正式開始配對
       if (!isBattleScreenVisible(curImg)) {
         if (!isArmyConfirmVisible(curImg)) {
-          console.log("  -> [防誤觸] 未進入『我的軍隊』確認視窗，取消本輪以免誤觸首頁。");
+          consecutiveFails += 1;
+          console.log(`  -> [防誤觸] 未進入『我的軍隊』確認視窗，略過本次重試 (連續失敗 ${consecutiveFails}/${maxConsecutiveFails})。`);
           continue;
         }
         console.log("[Step 2.5] 點擊『我的軍隊 -> 攻擊！』開始配對...");
@@ -934,16 +1057,18 @@ async function runMultiplayerLoop(
       if (isBattleScreenVisible(img)) {
         battleImg = img;
         battleEntered = true;
-        console.log("  -> [智慧偵測] 已進入對手村莊，開始偵測紅線並部署軍隊！");
+        console.log("  -> [智慧偵測] 已進入對手村莊，開始部署軍隊！");
         break;
       }
       await delay(250);
     }
 
     if (!battleEntered) {
-      console.log("  -> [防誤觸] 未進入戰場畫面，取消本輪下兵以免誤觸首頁。");
+      consecutiveFails += 1;
+      console.log(`  -> [防誤觸] 未進入戰場畫面，略過本次重試 (連續失敗 ${consecutiveFails}/${maxConsecutiveFails})。`);
       continue;
     }
+    consecutiveFails = 0;
 
     // 使用實機校準之西南外圍安全下兵線 (完全避開紅線與屋頂誤判)
     const deployLine = getSafeDeployLine(false);
@@ -981,11 +1106,12 @@ async function runMultiplayerLoop(
     let lastSweepTs = battleStartTs;
     let battleEndedCleanly = false;
     let troopsConfirmed = hasAnyMainTroopDeployed(checkImg);
+    let allExhausted = false;
 
     const freezeTargets = CORE_SPELL_PTS.freezePts;
 
     while (nowSec() - battleStartTs < maxBattleSec) {
-      await delay(400);
+      await delay(allExhausted ? 1500 : 400);
       const img = captureScreenRaw(serial);
 
       // A. 檢查戰鬥是否已結束 (出現「回營」或已回到家鄉/彈窗)
@@ -1002,6 +1128,23 @@ async function runMultiplayerLoop(
         console.log("  -> [智慧偵測] 偵測到已返回村莊或結算彈窗，結束本場監控！");
         battleEndedCleanly = true;
         break;
+      }
+      if (img && !isBattleScreenVisible(img) && isScreenDimmedByModal(img)) {
+        await delay(300);
+        const confirmModalImg = captureScreenRaw(serial);
+        if (confirmModalImg && !isBattleScreenVisible(confirmModalImg) && isScreenDimmedByModal(confirmModalImg)) {
+          console.log("  -> [智慧偵測] 偵測到中間獎勵或結算彈窗，提前切入 Step 5 處理！");
+          battleEndedCleanly = true;
+          break;
+        }
+      }
+
+      if (!allExhausted && troopsConfirmed && nowSec() - battleStartTs >= 18.0 && areAllCardsExhausted(img)) {
+        allExhausted = true;
+        console.log("  -> [省電監控] 兵力、法術與英雄技能已全數耗盡，切換為低頻監控結算...");
+      }
+      if (allExhausted) {
+        continue;
       }
 
       if (!troopsConfirmed && hasAnyMainTroopDeployed(img)) {
@@ -1150,10 +1293,17 @@ async function runMultiplayerLoop(
       }
       await delay(250);
     }
+
+    completedRounds += 1;
+    const roundSec = nowSec() - roundStartTs;
+    console.log(`  -> [場次統計] 第 ${completedRounds} / ${rounds} 場完成，耗時 ${roundSec.toFixed(1)} 秒`);
   }
 
+  const totalSec = nowSec() - sessionStartTs;
+  const avgSec = completedRounds > 0 ? totalSec / completedRounds : 0;
   console.log("\n===================================================================");
-  console.log(`  已完成全部 ${rounds} 場家鄉多人遊戲自動對戰！`);
+  console.log(`  已完成 ${completedRounds} / ${rounds} 場家鄉多人遊戲自動對戰！`);
+  console.log(`  總耗時: ${(totalSec / 60).toFixed(1)} 分鐘 (平均 ${avgSec.toFixed(1)} 秒/場)`);
   console.log("===================================================================");
 }
 
